@@ -1,0 +1,137 @@
+' ============================================================
+' vMix Smooth Equal-Power Crossfade (Poweramp Style)
+' ============================================================
+
+' Settings
+Dim crossfadeTime As Integer = 4500
+Dim oldFadeTime As Integer = 4500
+
+Dim steps As Integer = 35
+Dim oldFadeSteps As Integer = 35
+
+Dim crossfadeDelay As Integer = Math.Max(1, CInt(crossfadeTime / steps))
+Dim oldFadeDelay As Integer = Math.Max(1, CInt(oldFadeTime / oldFadeSteps))
+
+Sleep(150)
+
+' Load API
+Dim xml As New System.Xml.XmlDocument
+xml.Load("http://127.0.0.1:8088/api")
+
+' Get Target Input from Dynamic 1
+Dim nodeTarget As System.Xml.XmlNode = xml.SelectSingleNode("//dynamic/value1")
+If nodeTarget Is Nothing Then Exit Sub
+
+Dim targetInput As String = nodeTarget.InnerText.Trim()
+If targetInput = "" Then Exit Sub
+
+' Find Target Node Safely
+Dim targetNode As System.Xml.XmlNode = xml.SelectSingleNode("//input[@title='" & targetInput & "']")
+If targetNode Is Nothing Then
+    targetNode = xml.SelectSingleNode("//input[@number='" & targetInput & "']")
+End If
+If targetNode Is Nothing Then Exit Sub
+
+If targetNode.Attributes("title") Is Nothing Then Exit Sub
+If targetNode.Attributes("number") Is Nothing Then Exit Sub
+
+Dim targetTitle As String = targetNode.Attributes("title").Value
+Dim targetNumber As String = targetNode.Attributes("number").Value
+
+Dim targetState As String = ""
+If targetNode.Attributes("state") IsNot Nothing Then
+    targetState = targetNode.Attributes("state").Value
+End If
+
+Dim targetVolume As Double = 0
+If targetNode.Attributes("volume") IsNot Nothing Then
+    Double.TryParse(targetNode.Attributes("volume").Value, targetVolume)
+End If
+
+' Check if Target is already playing
+Dim isTargetPlaying As Boolean = (targetState.ToLower() = "running" AndAlso targetVolume > 5)
+
+If isTargetPlaying Then
+    ' Smooth Fade-Out for currently playing target
+    For i As Integer = oldFadeSteps To 0 Step -1
+        Dim progress As Double = CDbl(i) / CDbl(oldFadeSteps)
+        Dim volumeOut As Integer = CInt(Math.Round(100.0 * Math.Pow(progress, 2.0)))
+        API.Function("SetVolume", Input:=targetTitle, Value:=volumeOut.ToString())
+        Sleep(oldFadeDelay)
+    Next
+
+    API.Function("SetVolume", Input:=targetTitle, Value:="0")
+    Sleep(80)
+    API.Function("Pause", Input:=targetTitle)
+    Sleep(120)
+
+    ' Reset volume back to 100 for future playback
+    API.Function("SetVolume", Input:=targetTitle, Value:="100")
+    Exit Sub
+End If
+
+' Find other running inputs on Bus A
+Dim oldInputs As New System.Collections.Generic.List(Of String)
+Dim runningNodes As System.Xml.XmlNodeList = xml.SelectNodes("//input[@state='Running']")
+
+For Each node As System.Xml.XmlNode In runningNodes
+    If node.Attributes("title") Is Nothing OrElse node.Attributes("number") Is Nothing Then
+        Continue For
+    End If
+
+    Dim oldTitle As String = node.Attributes("title").Value
+    Dim oldNumber As String = node.Attributes("number").Value
+
+    If oldTitle = targetTitle OrElse oldNumber = targetNumber Then
+        Continue For
+    End If
+
+    If node.Attributes("audiobusses") IsNot Nothing Then
+        Dim busses As String = node.Attributes("audiobusses").Value
+        For Each busName As String In busses.Split(","c)
+            If busName.Trim().ToUpper() = "A" Then
+                oldInputs.Add(oldTitle)
+                Exit For
+            End If
+        Next
+    End If
+Next
+
+' Prepare New Track: Mute, Enable Audio, and Play
+API.Function("SetVolume", Input:=targetTitle, Value:="0")
+Sleep(50)
+API.Function("AudioOn", Input:=targetTitle)
+Sleep(50)
+API.Function("SetVolume", Input:=targetTitle, Value:="0")
+API.Function("Play", Input:=targetTitle)
+Sleep(100)
+
+' Equal-Power Crossfade Overlap
+For i As Integer = 0 To steps
+    Dim progress As Double = CDbl(i) / CDbl(steps)
+    Dim angle As Double = progress * (Math.PI / 2.0)
+
+    Dim volumeIn As Integer = CInt(Math.Round(100.0 * Math.Sin(angle)))
+    Dim volumeOut As Integer = CInt(Math.Round(100.0 * Math.Cos(angle)))
+
+    API.Function("SetVolume", Input:=targetTitle, Value:=volumeIn.ToString())
+    For Each oldInput As String In oldInputs
+        API.Function("SetVolume", Input:=oldInput, Value:=volumeOut.ToString())
+    Next
+
+    Sleep(crossfadeDelay)
+Next
+
+' Ensure Target Track is Full Volume
+API.Function("SetVolume", Input:=targetTitle, Value:="100")
+
+' Silence, Pause, and Reset Old Inputs
+For Each oldInput As String In oldInputs
+    API.Function("SetVolume", Input:=oldInput, Value:="0")
+    Sleep(80)
+    API.Function("Pause", Input:=oldInput)
+    Sleep(120)
+
+    ' Reset Volume to 100 for next run
+    API.Function("SetVolume", Input:=oldInput, Value:="100")
+Next
